@@ -180,6 +180,33 @@ function captureStreamResponse() {
 	return stream;
 }
 
+test("同じ画像が再び表示できたら、古い失敗履歴があっても最新の縮小画像を返す", () => {
+	const source = path.resolve(__dirname, "../magicmirror/modules/yp-slideshow/node_helper.js");
+	const localRequire = require("node:module").createRequire(source);
+	const routes = new Map();
+	const helper = { expressApp: { get(route, handler) { routes.set(route, handler); } } };
+	require("node:vm").runInNewContext(fs.readFileSync(source, "utf8"), {
+		module: {}, Buffer,
+		require(name) {
+			if (name === "node_helper") return { create: (methods) => Object.assign(helper, methods) };
+			if (name === "express") return {};
+			return localRequire(name);
+		},
+	});
+	helper.start();
+	helper.recent.push({ file: "a.jpg", reason: "broken" }, { file: "a.jpg" });
+	const jpeg = "data:image/jpeg;base64,/9j/2Q==";
+	helper.storeShots({ url: "/yp-slideshow/images/a.jpg", thumb: jpeg, preview: jpeg });
+	for (const size of ["thumb", "preview"]) {
+		const res = {
+			set() {}, send(image) { this.image = image; },
+			status(code) { assert.fail("縮小画像の取得に失敗 " + code); },
+		};
+		routes.get("/yp-slideshow/shot")({ query: { file: "a.jpg", size } }, res);
+		assert.deepEqual(res.image, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+	}
+});
+
 test("縮小画像の中継は MagicMirror の応答をそのまま流す", async (t) => {
 	await withoutAuth(t, async () => {
 		const http = require("node:http");

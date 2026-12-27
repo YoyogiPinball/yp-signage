@@ -39,6 +39,16 @@ ssh -t signage 'nano ~/MagicMirror/.env'
 ssh signage 'SIGNAGE_DEVICE_SCALE_FACTOR=1.25 bash ~/run/mm-start.sh'
 ```
 
+## 背景の切り替えがぎこちないとき
+
+画像が段階的に切り替わって見える場合は、GPU（画像処理用のプロセッサー）で描画すると滑らかになることがあります。
+表示機の `.env` に `ELECTRON_ENABLE_GPU=1` と書き、[サイネージを起動し直してください](operation.md#起動停止ログ)。
+MagicMirror² は起動時に描画方法を決めるため、起動スクリプト `mm-start.sh` がこの値を先に読み取ります。
+
+GPU 描画を無効にするには、値を `0` に変えて起動し直してください。
+起動時に同名の環境変数を指定すると、その値を `.env` より優先します。
+どちらも省略すると、表示機の従来の起動設定を使います。
+
 ## 表示するモニター
 
 `SIGNAGE_MONITOR` はサイネージを表示するモニターを指定する設定です。既定の `auto` は外部モニターのうち縦置きのもの、

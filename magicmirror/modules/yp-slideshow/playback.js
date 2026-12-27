@@ -126,25 +126,31 @@ function createPlayback(options = {}) {
 		// ままの <img> が画面に残っていることがあり、描き直さないと再試行が起きない
 		// （全画像が壊れていた後に正常な画像を足しても、真っ黒のままになる）。
 		const changed = oldCurrent !== current() || hadBroken;
-		// 空から復帰した最初の1枚は one でも一度タイマーへ渡す。advance() が同じ画像に
-		// 留まって張り直しを止めるため、以後は無意味な更新を繰り返さない。
-		const restored = oldOrder.length === 0 && order.length > 0;
-		const schedule = playbackStatus === "playing" && order.length > 0
-			&& (restored || selectedRepeatMode !== "one");
-		return result(changed, "", schedule);
+		return result(changed, "", canSchedule());
+	}
+
+	function automaticIndex() {
+		if (selectedRepeatMode === "none" && index === order.length - 1) return null;
+		return (index + 1) % order.length;
+	}
+
+	function nextAutomatic() {
+		if (!canSchedule()) return null;
+		const next = automaticIndex();
+		return next === null || next === index ? null : order[next];
 	}
 
 	function advance() {
-		if (playbackStatus !== "playing" || order.length === 0 || allBroken()) return result();
-		if (selectedRepeatMode === "one") return result();
-		if (selectedRepeatMode === "none" && index === order.length - 1) {
+		if (!canSchedule()) return result();
+		const next = automaticIndex();
+		if (next === null) {
 			playbackStatus = "ended";
 			revisionNumber++;
 			return result();
 		}
 
 		const before = current();
-		index = (index + 1) % order.length;
+		index = next;
 		if (before !== current()) revisionNumber++;
 		return result(before !== current(), "", true);
 	}
@@ -222,12 +228,17 @@ function createPlayback(options = {}) {
 		playbackStatus = "playing";
 		broken.clear();
 		if (order.length > 0 || hadFailures || statusChanged) revisionNumber++;
-		// restart は同じ先頭画像でも描画し直す契約にする。壊れ画像の DOM を捨て、
-		// one のときも一度だけ読み込みを試せるようタイマーも明示的に張り直す。
-		return result(order.length > 0, "", order.length > 0);
+		// 先頭画像が同じでも描き直し、読み込みに失敗した画像をもう一度試す。
+		return result(order.length > 0, "", canSchedule());
 	}
 
-	function markBroken(url) {
+	function markShown() {
+		// 一時的に読めなかった画像も、再び表示できたら代替候補に戻す。
+		if (broken.delete(current())) revisionNumber++;
+		return result(false, "", canSchedule());
+	}
+
+	function markBroken(url, visibleUrl) {
 		const wasBroken = broken.has(url);
 		broken.add(url);
 		if (allBroken()) {
@@ -239,16 +250,22 @@ function createPlayback(options = {}) {
 			return result();
 		}
 
-		const before = current();
-		for (let offset = 1; offset <= order.length; offset++) {
+		const limit = selectedRepeatMode === "none" ? order.length - index - 1 : order.length;
+		for (let offset = 1; offset <= limit; offset++) {
 			const candidate = (index + offset) % order.length;
 			if (!broken.has(order[candidate])) {
 				index = candidate;
-				break;
+				revisionNumber++;
+				return result(true, "alt", canSchedule());
 			}
 		}
-		if (!wasBroken || before !== current()) revisionNumber++;
-		return result(before !== current(), "alt", canSchedule());
+
+		// くり返しなしで末尾まで読めなかった。画面に残した画像を「前へ」の起点にする。
+		const visibleIndex = order.indexOf(visibleUrl);
+		if (visibleIndex >= 0) index = visibleIndex;
+		if (playbackStatus === "playing") playbackStatus = "ended";
+		revisionNumber++;
+		return result();
 	}
 
 	return {
@@ -262,6 +279,8 @@ function createPlayback(options = {}) {
 		repeatMode: () => selectedRepeatMode,
 		revision: () => revisionNumber,
 		setImages,
+		canSchedule,
+		nextAutomatic,
 		advance,
 		step,
 		setOrderMode,
@@ -269,6 +288,7 @@ function createPlayback(options = {}) {
 		pause,
 		resume,
 		restart,
+		markShown,
 		markBroken,
 	};
 }

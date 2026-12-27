@@ -10,6 +10,14 @@
 	overflow: hidden;
 }
 
+/* 前の写真を下に残し、本画像とぼかし背景を一緒に重ねる。 */
+.mmm-r5-slide {
+	position: absolute;
+	inset: 0;
+	background: #000;
+	overflow: hidden;
+}
+
 /* 背面のぼかし拡大レイヤ。cover で画面を満たし、帯を写真の延長で埋める。 */
 .mmm-r5-bg {
 	position: absolute;

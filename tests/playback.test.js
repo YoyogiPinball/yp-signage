@@ -22,6 +22,36 @@ function sequential(repeatMode = "all") {
 	return createPlayback({ orderMode: "sequential", repeatMode });
 }
 
+test("先読みはシャッフル中も再生位置を変えず、次の自動送りと同じ画像を返す", () => {
+	const playback = createPlayback({ orderMode: "shuffle", random: () => 0.5 });
+	playback.setImages(["a", "b", "c"]);
+	for (let i = 0; i < 3; i++) {
+		const before = playback.current();
+		const revision = playback.revision();
+		const next = playback.nextAutomatic();
+		assert.equal(playback.current(), before);
+		assert.equal(playback.revision(), revision);
+		assert.equal(next, playback.advance().url);
+	}
+});
+
+test("自動で別の画像に進まないときは先読みしない", () => {
+	const playback = sequential("none");
+	assert.equal(playback.nextAutomatic(), null);
+	playback.setImages(["a", "b"]);
+	playback.pause();
+	assert.equal(playback.nextAutomatic(), null);
+	playback.resume();
+	playback.setRepeatMode("one");
+	assert.equal(playback.nextAutomatic(), null);
+	playback.setRepeatMode("none");
+	playback.advance();
+	assert.equal(playback.nextAutomatic(), null);
+	playback.setRepeatMode("all");
+	playback.setImages(["b"]);
+	assert.equal(playback.nextAutomatic(), null);
+});
+
 test("sequential × all は末尾から先頭へ戻る", () => {
 	const playback = sequential("all");
 	playback.setImages(["1.jpg", "2.jpg"]);
@@ -185,6 +215,69 @@ test("壊れた画像は未失敗の次画像へ退避する", () => {
 	assert.equal(result.url, "b.jpg");
 	assert.equal(result.reason, "alt");
 	assert.equal(result.changed, true);
+});
+
+test("none で末尾の読み込みに失敗したら、表示中の画像を残して再生を終える", () => {
+	const playback = sequential("none");
+	playback.setImages(["a", "b", "c", "d"]);
+	playback.advance();
+	playback.advance();
+	assert.equal(playback.markBroken("c", "b").url, "d");
+	const result = playback.markBroken("d", "b");
+	assert.equal(result.status, "ended");
+	assert.equal(result.url, "b");
+	assert.equal(result.changed, false);
+	assert.equal(result.schedule, false);
+	assert.equal(playback.nextAutomatic(), null);
+	assert.equal(playback.step(-1).url, "a");
+	assert.equal(playback.restart().status, "playing");
+});
+
+test("none の一時停止中に末尾が読めなくても先頭へ戻らず、一時停止を保つ", () => {
+	const playback = sequential("none");
+	playback.setImages(["a", "b", "c"]);
+	playback.advance();
+	playback.pause();
+	playback.step(1);
+	const result = playback.markBroken("c", "b");
+	assert.equal(result.url, "b");
+	assert.equal(result.status, "paused");
+	assert.equal(result.schedule, false);
+});
+
+test("再び表示できた画像は次の代替候補になり、別の画像が失敗しても再生を続ける", () => {
+	const playback = sequential();
+	playback.setImages(["a", "b"]);
+	playback.markBroken("a");
+	assert.equal(playback.advance().url, "a");
+	playback.markShown();
+	playback.advance();
+	const result = playback.markBroken("b");
+	assert.equal(result.allBroken, false);
+	assert.equal(result.url, "a");
+	assert.equal(result.schedule, true);
+});
+
+test("全画像の失敗後に手動で表示できたら、その画像だけ失敗記録を消す", () => {
+	const playback = sequential();
+	playback.setImages(["a", "b"]);
+	playback.markBroken("a");
+	assert.equal(playback.markBroken("b").allBroken, true);
+	assert.equal(playback.step(-1).allBroken, true);
+	const result = playback.markShown();
+	assert.equal(result.allBroken, false);
+	assert.equal(result.schedule, true);
+	assert.equal(playback.markBroken("a").allBroken, true);
+});
+
+test("none でも先頭から全画像に失敗したときは再生終了と区別する", () => {
+	const playback = sequential("none");
+	playback.setImages(["a", "b"]);
+	playback.markBroken("a");
+	const result = playback.markBroken("b");
+	assert.equal(result.allBroken, true);
+	assert.equal(result.schedule, false);
+	assert.notEqual(result.status, "ended");
 });
 
 test("全画像が壊れたら allBroken で自動送りを止める", () => {

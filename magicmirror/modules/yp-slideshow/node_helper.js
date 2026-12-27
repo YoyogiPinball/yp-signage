@@ -74,7 +74,9 @@ module.exports = NodeHelper.create({
 		// メモリ上の縮小版から探すだけなので、file に何を書かれてもパスとして解釈されない。
 		this.expressApp.get("/yp-slideshow/shot", (req, res) => {
 			const size = SHOT_SIZES.has(req.query.size) ? req.query.size : "thumb";
-			const found = this.recent.find((entry) => entry.file === String(req.query.file || ""));
+			// 同じ画像の古い失敗履歴には縮小版がない。作成済みのものを新しい順に探す。
+			const file = String(req.query.file || "");
+			const found = this.recent.findLast((entry) => entry.file === file && entry[size]);
 			const image = found ? found[size] : null;
 			if (!image) {
 				return res.status(404).json({ ok: false, error: "縮小画像がありません" });

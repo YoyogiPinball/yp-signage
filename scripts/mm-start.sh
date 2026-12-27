@@ -5,8 +5,8 @@
 #   セッションごと SIGTERM するため、起動直後に殺されていた。systemd-run --user で
 #   ssh セッションの scope から切り離し、user manager 配下で常駐させる。
 # 使い方: bash ~/run/mm-start.sh   （手元からは ssh <表示機> 'bash ~/run/mm-start.sh'）
-# 一時上書き（任意）: 呼び出し側の環境変数を MM へ引き渡す。下の OVERRIDABLE に
-# 載っている変数だけが対象で、それ以外は ~/MagicMirror/.env を書き換えて変える。
+# 一時上書き（任意）: 表示倍率・モニター・GPU 描画と、下の OVERRIDABLE に
+# 載っている変数は、呼び出し側の環境変数を優先する。
 #   例: SIGNAGE_DEMO=true bash ~/run/mm-start.sh
 #       SIGNAGE_OSHI_COLS=3 bash ~/run/mm-start.sh
 #       SIGNAGE_DEVICE_SCALE_FACTOR=1.25 bash ~/run/mm-start.sh
@@ -15,7 +15,8 @@
 # 既存の環境変数を上書きしない process.loadEnvFile() の仕様で .env 側の値が読まれなくなる。
 set -e
 
-export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export XDG_RUNTIME_DIR
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 DISPLAY_ID="${DISPLAY:-:0}"
 # shellcheck source=mm-display.sh
@@ -33,6 +34,13 @@ if [ -z "$DEVICE_SCALE_FACTOR" ] && [ -f "$HOME/MagicMirror/.env" ]; then
 fi
 if [[ ! "$DEVICE_SCALE_FACTOR" =~ ^(0\.[0-9]*[1-9][0-9]*|[1-9][0-9]*(\.[0-9]+)?)$ ]]; then
 	DEVICE_SCALE_FACTOR=1
+fi
+
+# MagicMirror は config.js が .env を読む前に GPU 描画を使うか決める。
+# 未指定ならサービスに値を渡さず、表示機の従来の起動設定に従う。
+GPU_ENABLED="${ELECTRON_ENABLE_GPU:-}"
+if [ -z "$GPU_ENABLED" ] && [ -f "$HOME/MagicMirror/.env" ]; then
+	GPU_ENABLED="$(sed -n 's/^[[:space:]]*ELECTRON_ENABLE_GPU[[:space:]]*=[[:space:]]*\([01]\)[[:space:]]*\(#.*\)\?$/\1/p' "$HOME/MagicMirror/.env" | tail -1)"
 fi
 
 # 出すモニターも窓を作る前に決める必要があるため、ここで .env を読む。
@@ -63,6 +71,9 @@ sleep 1
 # 本番のフォルダ（数千枚・1枚60秒）では末尾まで送れないため、確認のたびにここが要る。
 OVERRIDABLE=(SIGNAGE_DEMO SIGNAGE_OSHI_COLS SIGNAGE_OSHI_NOW SIGNAGE_ORDER_MODE SIGNAGE_REPEAT_MODE SIGNAGE_IMAGE_DIR SIGNAGE_SLIDE_INTERVAL SIGNAGE_LOG_PATH)
 EXTRA_ENV=()
+if [[ "$GPU_ENABLED" == 1 || "$GPU_ENABLED" == 0 ]]; then
+	EXTRA_ENV+=(--setenv="ELECTRON_ENABLE_GPU=$GPU_ENABLED")
+fi
 for v in "${OVERRIDABLE[@]}"; do
 	if [ -n "${!v:-}" ]; then
 		EXTRA_ENV+=(--setenv="$v=${!v}")

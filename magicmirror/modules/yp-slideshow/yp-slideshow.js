@@ -1,7 +1,7 @@
 /* yp-slideshow — ~/signage/slides 以下の画像を巡回表示する自作スライドショー。
  * MMM-ImageSlideshow を参考にした最小実装。画像の実体は node_helper が
  * /yp-slideshow/images で静的配信し、ここではその URL を順に差し替えて表示する。
- * フェードは MM 標準の updateDom(speed) に任せる（モジュール領域ごと淡く切替）。
+ * モジュールの枠は残し、表示できる状態になった次の画像だけを上に重ねる。
  *
  * 「どの画像を出すか」は持たない。並び・現在位置・再生状態は playback.js（同じフォルダ）
  * に分けてあり、ここは返ってきた指示（画像が変わったか・タイマーを張り直すか）を
@@ -29,9 +29,7 @@ Module.register("yp-slideshow", {
 		repeatMode: "all", // none = 末尾で自動送りを終える / all = 先頭へ戻る / one = 1枚に留まる
 		refreshInterval: 10 * 60 * 1000, // 画像一覧を取り直す間隔(ms)
 		contextMenu: true, // 画面を右クリックで操作メニューを出す
-		// メニューに「終了」を出すか。MagicMirror 本体は窓を閉じても作り直す作りなので
-		// （js/electron.js の window-all-closed が createWindow を呼ぶ）、画面だけで
-		// 終わらせる手段がこれしかない。誤操作が怖い設置なら false にする。
+		// メニューに「終了」を出すか。窓を閉じたときの終了は yp-quit-on-close が扱う。
 		allowQuit: true,
 	},
 
@@ -50,11 +48,15 @@ Module.register("yp-slideshow", {
 			orderMode: this.config.orderMode,
 			repeatMode: this.config.repeatMode,
 		});
-		this.loaded = false;
+		this.stage = document.createElement("div");
+		this.stage.className = "mmm-r5";
+		this.stage.textContent = "画像なし (~/signage/slides)";
+		this.visible = null;
+		this.pending = null;
+		this.preloaded = null;
 		this.timer = null;
 		this.lastLogged = null; // 直近で r5-now.log に記録した画像URL（同じ画像の二重記録を防ぐ）
 		this.lastShot = null; // 直近で縮小画像を送った画像URL（バッジ描画のたびに作り直さない）
-		this.reason = ""; // 次に記録する行の種別（"" = 自動送り / next / prev / alt）
 		this.allBroken = false; // 並びの全画像が読めない状態か（バッジの文言に使う）
 		this.badge = null;
 		this.requestImages();
@@ -70,26 +72,20 @@ Module.register("yp-slideshow", {
 
 	// playback の戻り値を画面へ落とす唯一の場所。入口（キー・メニュー・HTTP）ごとに
 	// 書くと、バッジの出し忘れやタイマーの二重張りが入口ごとにずれて出る。
-	apply(res, speed) {
+	apply(res) {
 		this.allBroken = res.allBroken;
 		if (res.changed) {
-			this.reason = res.reason;
-			this.updateDom(speed);
-		}
-		this.renderStatusBadge();
-		if (res.schedule) {
+			this.showCurrent(res.reason);
+		} else if (!this.pb.canSchedule()) {
+			this.cancelNext();
+		} else if (res.schedule && !this.pending) {
 			this.scheduleNext();
-		} else if (res.status !== "playing" || res.allBroken) {
-			clearTimeout(this.timer); // 止まった状態でタイマーだけ生き残らせない
 		}
-		// 再生中のまま schedule が false のときは、動いているタイマーに触らない。
-		// ここへ来るのは「中身が変わらなかった10分ごとの再取得」で、止めてしまうと
-		// 自動送りが黙って死ぬ（画面は正常に見えるので気づきにくい）。
+		// 画像一覧を取り直しても中身が同じなら、既存の予約をそのまま使う。
+		this.renderStatusBadge();
 	},
 
 	// --- 右クリックメニュー ---------------------------------------------
-	// メニューは body 直下に置く。モジュールの DOM は updateDom のたびに作り直されるので、
-	// wrapper の中に入れると画像が切り替わった瞬間にメニューごと消える。
 	setupMenu() {
 		this.menu = null;
 		document.addEventListener("contextmenu", (e) => {
@@ -214,13 +210,13 @@ Module.register("yp-slideshow", {
 				this.control(this.pb.status() === "playing" ? "pause" : "resume");
 				break;
 			case "next":
-				this.apply(this.pb.step(1), this.config.fadeSpeed);
+				this.apply(this.pb.step(1));
 				break;
 			case "prev":
-				this.apply(this.pb.step(-1), this.config.fadeSpeed);
+				this.apply(this.pb.step(-1));
 				break;
 			case "restart":
-				this.apply(this.pb.restart(), this.config.fadeSpeed);
+				this.apply(this.pb.restart());
 				break;
 			case "order":
 				this.apply(this.pb.setOrderMode(value));
@@ -266,22 +262,31 @@ Module.register("yp-slideshow", {
 		}
 		if (notification !== "YP_SLIDESHOW_IMAGES") return;
 		// 並びの作り直し・現在位置の貼り直しは playback 側の仕事。ここでは結果を画面へ流す。
-		const res = this.pb.setImages(payload.images || []);
-		// 初回だけはフェードなしで出す（起動直後に1枚目がふわっと現れるのを避ける）。
-		const first = !this.loaded && this.pb.size() > 0;
-		if (first) this.loaded = true;
-		this.apply(res, first ? 0 : this.config.fadeSpeed);
+		this.apply(this.pb.setImages(payload.images || []));
+	},
+
+	cancelNext() {
+		clearTimeout(this.timer);
+		clearTimeout(this.preloadTimer);
+		this.preloaded?.discard();
+		this.preloaded = null;
 	},
 
 	scheduleNext() {
-		clearTimeout(this.timer);
-		// タイマーを張った時点の revision を覚えておく。手動送り・モード変更などで状態が
-		// 先に進んでいたら、この予約はもう古い。そのまま実行すると画像が二枚飛ぶ。
+		this.cancelNext();
 		const rev = this.pb.revision();
+		const interval = this.config.slideInterval;
+		const next = this.pb.nextAutomatic();
+		if (next) {
+			// 短い間隔でも、少なくとも前半は表示中の画像だけに使う。
+			const lead = Math.min(5000, interval / 2);
+			this.preloadTimer = setTimeout(() => {
+				if (rev === this.pb.revision()) this.preloaded = this.prepareSlide(next);
+			}, interval - lead);
+		}
 		this.timer = setTimeout(() => {
-			if (rev !== this.pb.revision()) return;
-			this.apply(this.pb.advance(), this.config.fadeSpeed);
-		}, this.config.slideInterval);
+			if (rev === this.pb.revision()) this.apply(this.pb.advance());
+		}, interval);
 	},
 
 	// --- リモコン用の縮小画像 -------------------------------------------
@@ -326,73 +331,101 @@ Module.register("yp-slideshow", {
 	},
 
 	getDom() {
-		const wrapper = document.createElement("div");
-		wrapper.className = "mmm-r5";
-		// この getDom が出す1枚。以降 playback を読み直さず shown を使う（onerror が
-		// 遅れて発火したときに、どの画像に対する失敗かを見分けるため）。
-		const shown = this.pb.current();
-		if (!shown) {
-			wrapper.className += " dimmed small";
-			wrapper.textContent = "画像なし (~/signage/slides)";
-			return wrapper;
-		}
-		// 画面に出す画像を ~/signage/r5-now.log に記録する。目視で「これ壊れてる」と
-		// 気づいたときに、その場でファイル名を引けるようにするため。ブラウザ側は
-		// ディスクに書けないので node_helper に投げる。
-		// getDom は状態バッジの出し入れでも走るため、画像が実際に変わったときだけ送る。
-		if (shown !== this.lastLogged) {
-			this.lastLogged = shown;
-			// reason を添えて「なぜこの画像に変わったか」も残す。手動送りと自動送りが
-			// ログ上で区別できないと、prev/next の不具合を後から追えない。
-			// 何枚目かも添える。リモコン側に「1180 / 2442」と出すためで、ログの書式は変えない。
-			this.sendSocketNotification("YP_SLIDESHOW_NOW", {
-				url: this.lastLogged,
-				reason: this.reason,
-				position: this.pb.position(),
-				total: this.pb.size(),
-			});
-		}
+		return this.stage;
+	},
 
-		// ぼかし拡大背景: 同じ画像を cover＋ぼかしで背面に敷き、レターボックスの帯を
-		// 写真の延長（ぼかし）で埋める。前面の contain 画像は切れずに全体表示のまま。
+	prepareSlide(url) {
+		const layer = document.createElement("div");
+		layer.className = "mmm-r5-slide";
 		const bg = document.createElement("img");
 		bg.className = "mmm-r5-bg";
-		bg.src = shown;
-		wrapper.appendChild(bg);
-
 		const img = document.createElement("img");
 		img.className = "mmm-r5-img";
-		// 読み込み失敗（0バイト・壊れ画像・非対応形式）は 60秒待たず即次へ送る。白画面で止めない。
-		img.onerror = () => {
-			// フェード中(fadeSpeed)は1つ前の <img> もまだ DOM に残っている。そちらの
-			// 失敗通知が遅れて届いたときに位置を余計に進めないよう、今出している
-			// 画像ぶんだけを拾う（連打すると2枚飛ぶのを防ぐ）。
-			if (this.pb.current() !== shown) return;
-			this.sendSocketNotification("YP_SLIDESHOW_BROKEN", { url: shown }); // ログ上の該当行に印を付ける
-			// ここで即座に描き直してはいけない。ブラウザは <img> を画面に挿す前から
-			// 読み込みを始めるため、onerror は「1つ前の画像のフェードがまだ動いている
-			// 最中」に飛んでくる。その場で描き直すと、フェードが終わった時点で
-			// MagicMirror 本体が用意済みの古い DOM（＝読めなかった画像）で上書きし、
-			// 画面が真っ黒のまま止まる。自動送りが続いていれば次の更新で直るが、
-			// repeatMode: none の末尾だと二度と描き直されない。
-			// フェードが終わるのを待ってから退避する。
-			clearTimeout(this.brokenTimer);
-			this.brokenTimer = setTimeout(() => {
-				if (this.pb.current() !== shown) return;
-				// 次にどの画像へ逃がすか、全部だめなら止めるかは playback 側が決める。
-				this.apply(this.pb.markBroken(shown), 0);
-			}, this.config.fadeSpeed);
-		};
-		// 読み込めた画像だけを縮小の材料にする（onerror 側とは排他）。
-		img.onload = () => {
-			if (this.pb.current() !== shown) return;
-			this.captureShots(img, shown);
-		};
-		img.src = shown;
-		wrapper.appendChild(img);
+		layer.append(bg, img);
+		bg.src = url;
+		img.src = url;
+		// 先読み中の失敗は表示順が来たときに処理する。先に進めると今の画像が短くなる。
+		const ready = Promise.all([bg.decode(), img.decode()]).then(() => true, () => false);
+		function discard() {
+			bg.removeAttribute("src");
+			img.removeAttribute("src");
+		}
+		return { url, layer, img, ready, discard };
+	},
 
-		// 状態バッジはここでは作らない（renderStatusBadge が body 直下に置く）。
-		// この wrapper は fullscreen_below にいるので、中に入れると最背面へ回ってしまう。
-		return wrapper;
+	async showCurrent(reason) {
+		const url = this.pb.current();
+		const prepared = this.preloaded?.url === url ? this.preloaded : null;
+		if (prepared) this.preloaded = null;
+		this.cancelNext();
+		this.pending?.discard();
+		if (!url) {
+			this.pending = null;
+			this.visible = null;
+			this.stage.textContent = "画像なし (~/signage/slides)";
+			return;
+		}
+
+		const slide = prepared || this.prepareSlide(url);
+		this.pending = slide;
+		// 起動時は従来どおり、読み込みを始めたらすぐに1枚目を画面に置く。
+		if (!this.visible) this.stage.replaceChildren(slide.layer);
+		// 応答が途絶えても自動送りを止めない。先読みした時間は待ち時間に含めない。
+		let timeout;
+		const expired = new Promise((resolve) => {
+			timeout = setTimeout(() => resolve(false), 15000);
+		});
+		const ready = await Promise.race([slide.ready, expired]);
+		clearTimeout(timeout);
+		// 連打で同じ画像へ戻った場合も、最後に要求した分だけを採用する。
+		if (this.pending !== slide) return;
+		this.pending = null;
+		this.recordCurrent(url, reason);
+		if (!ready) {
+			slide.discard();
+			this.sendSocketNotification("YP_SLIDESHOW_BROKEN", { url });
+			this.lastLogged = null;
+			this.lastShot = null;
+			const result = this.pb.markBroken(url, this.visible?.url);
+			if (!result.changed && !result.allBroken && this.visible?.url === result.url) {
+				// 末尾の失敗で画面に残った画像を、リモコンでも表示中に戻す。
+				this.recordCurrent(result.url, "alt");
+				this.captureShots(this.visible.img, result.url);
+			}
+			this.apply(result);
+			return;
+		}
+
+		const previous = this.visible;
+		this.visible = slide;
+		const duration = this.config.fadeSpeed;
+		this.fade?.cancel();
+		if (previous && duration > 0 && previous.url !== url) {
+			// 途中で手動送りされたら直前の画像を不透明に戻し、重ねる枚数を2枚に保つ。
+			this.stage.replaceChildren(previous.layer, slide.layer);
+			this.fade = slide.layer.animate([{ opacity: 0 }, { opacity: 1 }], {
+				duration,
+				easing: "ease-in-out",
+			});
+			this.fade.onfinish = () => {
+				previous.layer.remove();
+				this.fade = null;
+			};
+		} else {
+			this.stage.replaceChildren(slide.layer);
+		}
+		this.captureShots(slide.img, url);
+		this.apply(this.pb.markShown());
+	},
+
+	recordCurrent(url, reason) {
+		if (url === this.lastLogged) return;
+		this.lastLogged = url;
+		this.sendSocketNotification("YP_SLIDESHOW_NOW", {
+			url,
+			reason,
+			position: this.pb.position(),
+			total: this.pb.size(),
+		});
 	},
 });

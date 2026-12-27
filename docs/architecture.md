@@ -69,7 +69,7 @@ Express の静的ルート `/yp-slideshow/images` で配信します。フォル
 | `SIGNAGE_ORDER_MODE` | `sequential` | ファイル名の自然順で、`2.jpg` が `10.jpg` より先です |
 | `SIGNAGE_ORDER_MODE` | `shuffle` | 順番を混ぜます |
 | `SIGNAGE_REPEAT_MODE` | `all` | 先頭へ戻ります |
-| `SIGNAGE_REPEAT_MODE` | `none` | 最後の画像で止まります |
+| `SIGNAGE_REPEAT_MODE` | `none` | 最後に表示できた画像で止まります。末尾の画像を読み込めなかった場合も先頭に戻りません |
 | `SIGNAGE_REPEAT_MODE` | `one` | 1枚を表示し続けます |
 
 並び順・現在位置・再生状態を扱う部分は同モジュール内の再生状態管理ファイル `playback.js` に分けてあり、画面を起動せずに
